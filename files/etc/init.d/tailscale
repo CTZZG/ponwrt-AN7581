@@ -21,6 +21,7 @@ start_service() {
   config_get state_file "settings" state_file /etc/tailscale/tailscaled.state
   config_get fw_mode "settings" fw_mode nftables
 
+  mkdir -p "$(dirname "$state_file")"
   /usr/sbin/tailscaled --cleanup
 
   # 在 S80 启动实例前预先逐级开启 cgroup v2 memory 控制器：

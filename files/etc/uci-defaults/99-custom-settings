@@ -149,6 +149,9 @@ fi
 # 3. Tailscale 默认关闭且不开机自启（保留完整核心与 LuCI 入口，已登录配置的升级设备保持原状；抑制 stderr 刷屏）
 if [ -f /etc/config/tailscale ]; then
     uci -q set tailscale.settings.log_stderr='0'
+    if [ ! -s /etc/tailscale/tailscaled.state ]; then
+        uci -q set tailscale.settings.service_enabled='0'
+    fi
     uci -q commit tailscale
 fi
 if [ -x /etc/init.d/tailscale ] && [ ! -s /etc/tailscale/tailscaled.state ]; then

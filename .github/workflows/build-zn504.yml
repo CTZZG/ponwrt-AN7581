@@ -17,18 +17,7 @@ on:
           - '使用缓存'
           - '重新编译'
           - '不使用缓存'
-  push:
-    branches:
-      - master
-    paths:
-      - 'configs/**'
-      - 'feeds.conf.default'
-      - 'files/**'
-      - 'patches/**'
-      - 'scripts/**'
-      - 'target/**'
-      - 'package/**'
-      - '.github/workflows/build-zn504.yml'
+  # Upstream 16-model push trigger disabled on fork; build-hg5585f-cu.yml handles auto-builds.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

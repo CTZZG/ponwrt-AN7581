@@ -1,11 +1,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-en7581-mt7916-npu-firmware
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 
 PKG_CONFIG_DEPENDS:=CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_PIPELINE_ORDER
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK
+PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_RX_CURE
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -46,6 +47,15 @@ define Package/airoha-en7581-mt7916-npu-firmware/config
 		  Fence lock acquisition, descriptor publication and the TDMA doorbell.
 		  Reject invalid buffer IDs and descriptor lengths. The trampoline
 		  occupies reserved instruction memory above the per-core stacks.
+	config AIROHA_MT7916_RX_CURE
+		bool "Fix MT7916 98K NPU RX buffer leaks and refill DMA base mask"
+		depends on AIROHA_MT7916_TDMA_ENQUEUE_LOCK
+		default y
+		help
+		  Free leaked RX buffer IDs (<3000) on zero-length drop, BA node
+		  allocation failure, and enqueue retry exhaustion, and fix the
+		  RXD refill DMA base mask OR from 0x40000000 to 0x80000000 to
+		  match npu-pkt@94000000.
 endef
 
 define Build/Compile
@@ -57,6 +67,9 @@ define Build/Compile
 		$(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin)
 	$(if $(CONFIG_AIROHA_MT7916_TDMA_ENQUEUE_LOCK),$(STAGING_DIR_HOST)/bin/python3 \
 		./tools/tdma_enqueue_lock.py $(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin \
+		$(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin)
+	$(if $(CONFIG_AIROHA_MT7916_RX_CURE),$(STAGING_DIR_HOST)/bin/python3 \
+		./tools/rx_cure.py $(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin \
 		$(PKG_BUILD_DIR)/en7581_MT7916_npu_rv32.bin)
 endef
 

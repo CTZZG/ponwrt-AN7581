@@ -55,6 +55,19 @@ echo "--> Overlaying files-custom/ onto files/..."
 cp -a ./files-custom/. ./files/
 chmod 0755 ./files/etc/uci-defaults/99-custom-settings
 
+# 3.5. Strip unused host bindgen-cli build dep from feeds/packages/net/smartdns/Makefile
+# smartdns-ui compiles via Cargo (plugin/smartdns-ui/build.rs uses the Rust bindgen library
+# crate directly against host libclang, never the external bindgen-cli binary). Stripping
+# PACKAGE_smartdns-ui:rust-bindgen/host avoids upstream rust-bindgen-0.72.1-vendor.tar.zst
+# hash mismatch and eliminates unnecessary host compilation.
+SMARTDNS_MK="./feeds/packages/net/smartdns/Makefile"
+if [ -f "$SMARTDNS_MK" ]; then
+    if grep -q 'PACKAGE_smartdns-ui:rust-bindgen/host' "$SMARTDNS_MK"; then
+        echo "--> Stripping unused PACKAGE_smartdns-ui:rust-bindgen/host from ${SMARTDNS_MK}..."
+        sed -i 's/[[:space:]]*PACKAGE_smartdns-ui:rust-bindgen\/host//g' "$SMARTDNS_MK"
+    fi
+fi
+
 # 4. Ensure SmartDNS feeds packages are indexed cleanly
 rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
 

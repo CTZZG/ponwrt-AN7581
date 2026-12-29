@@ -58,7 +58,7 @@
 | **FullCone NAT 全栈** | 无 BCM FullCone NAT 支持 | 新增通用内核补丁 `982–985` + `fullconenat-nft/012`（`O(1)` 哈希元组索引与分批 GC）+ `libnftnl/002` + `nftables/103` + `fw4/001`（默认关闭 `fullcone=0` 优先硬件直转，可按需开启） |
 | **内核配置与板级/DTS** | 默认 `aes-generic`，无 BTF/KPROBES/WATCHDOG_SYSFS | 开启 ARM64 NEON 位切片 AES（剔除 EIP-93）、`DEBUG_INFO_BTF`/`KPROBES`/`BPF_EVENTS`、`WATCHDOG_SYSFS`、`procd` 28s 看门狗对齐、`07_an7581_bsp_wifi_mac`、DTS/LED 补强、`kmod-regulator-userspace-consumer` |
 | **Wi-Fi (`mt76`) 与 `firewall4`** | 上游 `mt76` 未解除 SER 后 NPU `retired`；`fw4` 无 Honk 门控/TUN 排除/硬卸载加固 | 新增 `mt76` `137`/`138`（SER 恢复与 `PS_SYNC v2`）；`firewall4` `001–006` + `55-fw4-offload-check` / `50-fw4-bridge-reload` / `55-fw4-pppoe-reload` 热插拔护栏 |
-| **中断亲和与网络/内存调优** | 上游 `airoha-irq-affinity` + `ponwrt-net-tune` | `99-custom-settings` 统一禁用上游两脚本，改由 `ponwrt-net-tuning.sh` + `mt7916-cpu-affinity.sh` 接管：全 bank 4 核零撞核隔离、`eth0 rx off`、`pon0 gro off`、按内存分档缓冲（`256M→2M / 512M→4M / 1G+→8M`）、`hostapd` OOM 保护、SoC `performance` 满频 |
+| **中断亲和与网络/内存调优** | 上游 `airoha-irq-affinity` + `ponwrt-net-tune` | `99-custom-settings` 统一禁用上游两脚本，改由 `ponwrt-net-tuning.sh` + `mt7916-cpu-affinity.sh` 接管：全 bank 4 核零撞核隔离、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、按内存分档缓冲（`256M→2M / 512M→4M / 1G+→8M`）、`hostapd` OOM 保护、SoC `performance` 满频 |
 | **PON 链路自愈与 IPTV 1302** | 无 XG-PON `O5` 自愈、无硬件组播门控与多厂商 OLT 补丁 | 16 个浮动 Feed 补丁（`patches/01–16`，含 O5 测距 ACK 修复、硬件组播 GEM 门控 `auto`、华为/中兴 OMCI ME 332/Test/Reboot 兼容、10G-EPON 静默发现恢复、EN7572 单槽校准自动借用与空表防过驱、IPTV QoS 与不支持模式防误切拦截）+ `airoha-pond`/`airoha-pon-debug`/PON 诊断页 + `br-iptv` & `rtp2httpd` |
 | **透明代理与 512MB 内存工程** | 无 Honk / Lucky | 原生集成 `honk`（对齐 `v0.1.0-beta.8` + `doona-lite 0.1.0-rc.10`）+ `luci-app-honk` + `honk-ppe-gate.sh` + `sb/sb-bonk/sb-honk`（cgroup `high=max / max=288M` + jemalloc `narenas:1,tcache_max:4096`）、`lucky` + `luci-app-lucky`、`ddns-scripts-cloudflare`、`zram-swap`、停空转 `ttyd`、删 `ovpn`/内置默认关闭的 `tailscale` |
 | **LuCI 主题与硬件观测** | 默认 Bootstrap，缺三温/分核 CPU/NPU 看板 | 自动追踪最新 **MaoFan（猫点饭）** Release（当前 `v1.3.4`）并设为默认 + **Vantage** & **Footstrap** + **[Enceka/luci-app-airoha-npu](https://github.com/Enceka/luci-app-airoha-npu) v1.4.0**（中文硬件卸载驾驶舱与 CPU 调频）+ `/sbin/tempinfo`（三温，与主页 CPU 温度口径统一）+ `/sbin/cpuusage`（4 核实时） |
@@ -97,7 +97,7 @@
 * **统一中断亲和与网络/内存调优**：
   * `99-custom-settings` 默认禁用上游 `airoha-irq-affinity` 与 `ponwrt-net-tune` 避免规则冲突，统一由 `/usr/libexec/ponwrt-net-tuning.sh` + `/usr/libexec/mt7916-cpu-affinity.sh`（配合 `98-ponwrt-tuning`、`98-ponwrt-net`、`99-mt7916-cpu-affinity` 热插拔）接管；
   * 对白名单机型（含 `hg5585f-*`、`hg5385f-*`、`zn515xg-d`、`hm2004-du`）实施全 bank `airoha_eth.0~3`/`4~7` 与 `mt7915e`/NPU/PON 4 核零撞核隔离，并对 `phy1-ap0` 精准启用 `rps_cpus=3`；
-  * 按整机内存自动分档缩放 Socket/TCP 缓冲（`256MB → 2MB`、`512MB → 4MB`、`1GB+ → 8MB`），配合 `99-ponwrt-optimized.conf`（`bbr + fq_codel`、`vm.swappiness=10`、`netdev_max_backlog=4096`、`nf_conntrack_max=32768`、`nf_conntrack_tcp_be_liberal=1`）、`eth0 rx off`、`pon0 gro off`、`hostapd` `oom_score_adj=-500`、SSDP/WSD 组播 `NOTRACK`、禁用 `br-lan` IGMP Snooping 保护 mDNS/HomeKit、局域网 NTP 重定向与 `30-sidestore.nft`。
+  * 按整机内存自动分档缩放 Socket/TCP 缓冲（`256MB → 2MB`、`512MB → 4MB`、`1GB+ → 8MB`），配合 `99-ponwrt-optimized.conf`（`bbr + fq_codel`、`vm.swappiness=10`、`netdev_max_backlog=4096`、`nf_conntrack_max=32768`、`nf_conntrack_tcp_be_liberal=1`）、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、`hostapd` `oom_score_adj=-500`、SSDP/WSD 组播 `NOTRACK`、禁用 `br-lan` IGMP Snooping 保护 mDNS/HomeKit、局域网 NTP 重定向与 `30-sidestore.nft`。
 
 ### 5. PON 链路自愈、OLT 兼容与 IPTV 1302 根治（`patches/01–16`）
 * **`patches/01–16`（通过 `scripts/customize.sh` 的 `apply_feed_patch` 容错应用）**：

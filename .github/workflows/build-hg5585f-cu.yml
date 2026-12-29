@@ -146,6 +146,8 @@ jobs:
             'CONFIG_PACKAGE_airoha-en7581-mt7916-npu-firmware=y' \
             'CONFIG_AIROHA_MT7916_RX_CURE=y' \
             'CONFIG_PACKAGE_kmod-nft-fullcone=y' \
+            'CONFIG_PACKAGE_kmod-sched=y' \
+            'CONFIG_PACKAGE_tc-tiny=y' \
             'CONFIG_PACKAGE_smartdns=y' \
             'CONFIG_PACKAGE_smartdns-ui=y' \
             'CONFIG_PACKAGE_luci-app-smartdns=y' \
@@ -259,7 +261,7 @@ jobs:
             echo "基于 \`wuziwei/ponwrt-AN7581\` 定制，仅编译 \`fiberhome_hg5585f-cu\` 单机型："
             echo "- **98K MT7916 NPU 编译期 4 处 RX 补丁**（\`rx_cure.py\`，已校验 SHA-256 \`1bedac4c...\`，直入 \`/rom\`，零二次重载）"
             echo "- **内置 SmartDNS + SmartDNS-UI + LuCI 套件**（升级免重装、零断 DNS）"
-            echo "- **保留 FullCone NAT1**（含 \`012\` 哈希+分批 GC 补丁，升级不覆写 \`fullcone='1'\`）、硬件流卸载、4 核中断隔离、\`MaoFan\` 主题、\`luci-app-airoha-npu\` v1.4.0 及 \`kmod-usb-acm\` 预埋驱动"
+            echo "- **保留 FullCone NAT1**（含 \`012\` 哈希+分批 GC 补丁，升级不覆写 \`fullcone='1'\`）、硬件流卸载、AN7581 QDMA 硬件出向限速支持（\`kmod-sched\` + \`tc-tiny\`）、4 核中断隔离、\`MaoFan\` 主题、\`luci-app-airoha-npu\` v1.4.0 及 \`kmod-usb-acm\` 预埋驱动"
             echo "- **精简剔除**：\`Honk\` / \`geoip+geosite\` / 内核 \`BTF+KPROBES\` / \`Tailscale\` / \`IPTV+rtp2httpd\` / \`AWAvenue\` / \`DDNS\` / \`Diskman\` / \`TTYD\` / \`HQoS\` / 多余主题"
             echo ""
             echo "提交：\`${CUR_SHA:0:7}\` $(git log -1 --pretty=%s 2>/dev/null || true)"

@@ -15,10 +15,20 @@ LOCK=/var/lock/airoha-hwqos.lock
 log() { logger -t airoha-hwqos "$*"; echo "airoha-hwqos: $*"; }
 
 detect_channel() {
-	# T-CONT 通道 = 上行实际有包的 QDMA 通道（channel_N_tx_packets > 0，取最大者）
+	# T-CONT 通道 = 上行实际有包的 QDMA 通道（channel_N_tx_packets > 0，取最大者）；冷启动/重拨时最多退避等待 3s
+	local attempt=0 ch
 	[ -r "$DP" ] || return 1
-	awk -F'[_: ]+' '/^channel_[0-9]+_tx_packets/ { if ($5 + 0 > max) { max = $5 + 0; ch = $2 } }
-		END { if (max > 0) print ch; else exit 1 }' "$DP"
+	while [ "$attempt" -lt 4 ]; do
+		ch=$(awk -F'[_: ]+' '/^channel_[0-9]+_tx_packets/ { if ($5 + 0 > max) { max = $5 + 0; c = $2 } }
+			END { if (max > 0) print c }' "$DP")
+		if [ -n "$ch" ]; then
+			echo "$ch"
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		[ "$attempt" -lt 4 ] && sleep 1
+	done
+	return 1
 }
 
 ports_set() {
@@ -27,11 +37,13 @@ ports_set() {
 }
 
 nft_apply() {
-	local p7="$1" p5="$2" rules=""
+	local p7="$1" p5="$2" p3="$3" rules=""
 	[ -n "$p7" ] && rules="$rules
 		meta l4proto { tcp, udp } ct original proto-dst { $(ports_set $p7) } meta priority set 7 return"
 	[ -n "$p5" ] && rules="$rules
 		meta l4proto { tcp, udp } ct original proto-dst { $(ports_set $p5) } meta priority set 5 return"
+	[ -n "$p3" ] && rules="$rules
+		meta l4proto { tcp, udp } ct original proto-dst { $(ports_set $p3) } meta priority set 3 return"
 	nft delete table inet "$TABLE" 2>/dev/null
 	# 独立表：不受 fw4 reload / honk-ppe-gate.sh 重写 offload_ft 影响；优先级 -5 早于 fw4 filter(0) 的 flow add
 	# 用 ct original proto-dst 双向匹配：触发 flow add 的常是回复方向的 SYN-ACK，必须同样带上优先级
@@ -62,7 +74,7 @@ do_stop() {
 }
 
 do_start() {
-	local enabled up ch minor p7 p5 q
+	local enabled up ch minor p7 p5 p3 q
 	config_load airoha_hwqos
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = 1 ] || { do_stop >/dev/null; return 0; }
@@ -81,6 +93,7 @@ do_start() {
 	config_get q main quanta "4000 1000 1500 1500 2000 3000"
 	config_get p7 main prio7_dport "53 123 853"
 	config_get p5 main prio5_dport "22 3389 41641"
+	config_get p3 main prio3_dport ""
 
 	modprobe sch_htb 2>/dev/null; modprobe sch_ets 2>/dev/null
 	tc qdisc del dev "$DEV" root 2>/dev/null
@@ -91,8 +104,24 @@ do_start() {
 	tc qdisc replace dev "$DEV" parent "10:$minor" handle "$minor:" ets bands 8 strict 2 \
 		quanta $q priomap 2 3 4 5 6 7 1 0 2 3 4 5 6 7 1 0 ||
 		log "ets offload rejected, keeping HTB shaper only (queues stay SP)"
-	nft_apply "$p7" "$p5" || log "nft classify table failed"
+	nft_apply "$p7" "$p5" "$p3" || log "nft classify table failed"
 	log "started: channel=$ch rate=${up}mbit"
+}
+
+do_status() {
+	local ch
+	ch=$(detect_channel 2>/dev/null || echo "unknown")
+	printf 'TCONT_CHANNEL=%s\n' "$ch"
+	printf 'QDMA1_CHAN_QOS_MODE=%s\n' "$(devmem 0x1fb57040 2>/dev/null)"
+	printf 'QDMA1_TXQ_CNGST=%s\n' "$(devmem 0x1fb570a0 2>/dev/null)"
+	printf 'QDMA1_DYN_QUEUE_THR=%s\n' "$(devmem 0x1fb570ac 2>/dev/null)"
+	echo "--- qdisc (offload summary) ---"
+	tc -s qdisc show dev "$DEV" 2>/dev/null | awk '/^qdisc (htb|ets|mq) /{print; show=1; next} show && /Sent /{print; show=0}'
+	echo "--- classes ---"
+	tc class show dev "$DEV" 2>/dev/null
+	echo "--- nftables ---"
+	nft list table inet "$TABLE" 2>/dev/null || echo "(table inet $TABLE not loaded)"
+	[ -r "$DP" ] && { echo "--- xpon datapath ---"; grep -E "^(tx_packets_|channel_[0-3]_tx_packets:)" "$DP"; }
 }
 
 exec 9>"$LOCK"
@@ -100,9 +129,6 @@ flock 9
 case "$1" in
 	start|reload|restart) do_start ;;
 	stop) do_stop ;;
-	status)
-		tc -s qdisc show dev "$DEV"; tc class show dev "$DEV"
-		nft list table inet "$TABLE" 2>/dev/null
-		printf 'CHAN_QOS_MODE=%s\n' "$(devmem 0x1fb57040 2>/dev/null)" ;;
+	status) do_status ;;
 	*) echo "usage: $0 start|stop|reload|status"; exit 1 ;;
 esac

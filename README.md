@@ -99,8 +99,8 @@
 * **统一中断亲和与网络/内存调优**：
   * `99-custom-settings` 默认禁用上游 `airoha-irq-affinity` 与 `ponwrt-net-tune` 避免规则冲突，统一由 `/usr/libexec/ponwrt-net-tuning.sh` + `/usr/libexec/mt7916-cpu-affinity.sh`（配合 `98-ponwrt-tuning`、`98-ponwrt-net`、`99-mt7916-cpu-affinity` 热插拔）接管；
   * 对白名单机型（含 `hg5585f-*`、`hg5385f-*`、`zn515xg-d`、`hm2004-du`）实施全 bank `airoha_eth.0~3`/`4~7` 与 `mt7915e`/NPU/PON 4 核零撞核隔离，并对 `phy1-ap0` 精准启用 `rps_cpus=3`；
-  * 按整机内存自动分档缩放 Socket/TCP 缓冲（`256MB → 2MB`、`512MB → 4MB`、`1GB+ → 8MB`），配合 `99-ponwrt-optimized.conf`（`bbr + fq_codel`、`vm.swappiness=10`、`netdev_max_backlog=4096`、`nf_conntrack_max=32768`、`nf_conntrack_tcp_be_liberal=1`）、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、`hostapd` `oom_score_adj=-500`、SSDP/WSD 组播 `NOTRACK`、禁用 `br-lan` IGMP Snooping 保护 mDNS/HomeKit、局域网 NTP 重定向与 `30-sidestore.nft`；
-  * 预置 `kmod-sched-ets`、`tc-tiny` 与**默认关闭**的原生硬件 QoS 助手（`/usr/libexec/airoha-hwqos.sh` + `/etc/config/airoha_hwqos` + `airoha-hwqos` 服务/热插拔）：仅用主线 HTB/ETS offload 对 T-CONT 通道做上行 TRTCM 整形与 `2SP+6WRR` 队列调度，通过独立 `inet airoha_hwqos` 表（priority `-5`、`ct original proto-dst` 双向匹配、排除 `br-iptv`、只做奇数 prio 提权不做降级）与 `honk-ppe-gate.sh` 无缝共存且不引入任何自研内核模块。
+  * 按整机内存自动分档缩放 Socket/TCP 缓冲（`256MB → 2MB`、`512MB → 4MB`、`1GB+ → 8MB`），配合 `99-ponwrt-optimized.conf`（`bbr + fq_codel`、`tcp_orphan_retries=2`、`vm.swappiness=10`、`netdev_max_backlog=4096`、`nf_conntrack_max=32768`、`nf_conntrack_tcp_be_liberal=1`）、`honk-ppe-gate.sh` 对 `daens` 命名空间同步注入 `tcp_orphan_retries=2` 防止透明代理 `LAST_ACK` 孤儿堆积、`eth0 rx off`、`pon0 gro on`（`rx-gro-list off`）、`hostapd` `oom_score_adj=-500`、SSDP/WSD 组播 `NOTRACK`、禁用 `br-lan` IGMP Snooping 保护 mDNS/HomeKit、局域网 NTP 重定向与 `30-sidestore.nft`；
+  * 预置 `kmod-sched-ets`、`tc-tiny` 与**默认关闭**的原生硬件 QoS 助手（`/usr/libexec/airoha-hwqos.sh` + `/etc/config/airoha_hwqos` + `airoha-hwqos` 服务/热插拔）：仅用主线 HTB/ETS offload 对 T-CONT 通道做上行 TRTCM 整形与 `2SP+6WRR` 队列调度，通过独立 `inet airoha_hwqos` 表（priority `-5`、`ct original proto-dst` 双向匹配、排除 `br-iptv`、只做奇数 prio 7/5/3 提权不做降级）与 `honk-ppe-gate.sh` 无缝共存且不引入任何自研内核模块。
 
 ### 5. PON 链路自愈、OLT 兼容与 IPTV 1302 根治（`patches/01–17`）
 * **`patches/01–17`（通过 `scripts/customize.sh` 的 `apply_feed_patch` 容错应用）**：
@@ -154,19 +154,20 @@ Web 升级可在 **系统 -> 备份/升级** 上传对应机型的 `-squashfs-sy
 
 ### 可选：原生硬件 QoS（`airoha-hwqos`，默认关闭）
 
-> [!WARNING]
-> **实验性功能与风险提示**
-> - 本功能**默认关闭**（`/etc/config/airoha_hwqos` 中 `enabled='0'`）；未启用时内核补丁 `999-05` 与原行为完全等价。
-> - `HTB+ETS offload` 与 `999-05` 尚未在新版镜像上完成实机压力测试，开启前建议在可恢复环境中验证 `tc -s qdisc show dev pon0` 与 `CHAN_QOS_MODE`（`/usr/libexec/airoha-hwqos.sh status`）。
-> - 若 OLT 将业务 T-CONT 分配在 **QDMA 通道 0**（与 OMCI/OAM 控制帧共享），脚本默认拒绝整形；强制设置 `force_channel0=1` 并配低速率可能导致 OMCI 报文受限甚至影响注册稳定性。
-> - **严格优先（`prio7_dport`）饥饿风险**：队列 7/6 为 SP，请仅放 DNS/NTP/ICMP 等低带宽控制流量；若误填上传大流量端口（如 HTTP/BT/网盘），会饿死默认队列与管理连接。
-> - **仅做上行整形与奇数 prio 提权**：不支持 L7/DPI 自动识别与 BT/大象流自动降级；`upload_mbit` 须按实测签约上行的 `90%~95%` 设置，过低直接限速、过高则失去防缓冲膨胀效果。
-> - **存量流与回退**：开启前已绑定 PPE 的长连接保持原队列直到老化重建；若出现异常，执行下方回退命令可立即恢复默认 SP 与无整形状态。
+> [!NOTE]
+> **HG5585F-CT 实机压测验收与设计边界**
+> - **默认关闭**：`/etc/config/airoha_hwqos` 中 `enabled='0'`；未启用时内核补丁 `999-05` 与原行为严格等价。
+> - **实测收益（50M 签约上行实测稳态均值 ~56 Mbps，设 `upload_mbit=48`）**：`HTB` 与 `ETS` 均成功 `offloaded`（`QDMA1_CHAN_QOS_MODE: 0x11111111 → 0x11111131`），与 PPE 硬件转发及 Honk 共存零掉线、下行 `557~869 Mbps` 零损；满载 16 并发上传下，上行响应度由 **`81 RPM` (`736 ms`) 提升 4.36× 至 `353 RPM` (`170 ms`)**，HTTP loaded 延迟由 **`2.10 s` 骤降 81.5% 至 `388 ms`**，Q7 严格优先 ICMP 全程稳定在 **`p50=8.4 ms / p95=9.7 ms`**。
+> - **`upload_mbit` 校准要点**：运营商 BRAS 突发令牌桶会拉高测速仪前 1–2 秒读数，请按 **15–20 秒稳态上行均值的 `85%~90%`** 设置（例如稳态 ~56 Mbps 设 `48`；设 `58` 会溢出回 BRAS 失去整形意义）。
+> - **为何保持 QDMA1 `WRED` 默认关闭**：实机在 4K SRAM 池 QDMA1 上分别验证了 `0.8%~14.9%`（QDMA0 同款）与 `0.4%~3.1%` 极温和 WRED，均因单 FIFO 流盲随机丢包误杀新建连接的 TCP SYN（触发数秒 RTO 重传，响应度跌至 `45~47 RPM`）；因此保持 `TXQ_CNGST=0xE00700FA` 与 `DYN_QUEUE_THR=0x08000020` 原厂默认阈值，依靠跨队列硬件隔离（`prio7_dport` / `prio5_dport` / 可选 `prio3_dport`）获得最佳低延迟体验。
+> - **安全红线**：若业务 T-CONT 落在 **QDMA 通道 0**（与 OMCI/OAM 共享），脚本默认拒绝整形；**`prio7_dport`（SP）请仅放 DNS/NTP/ICMP 等极低带宽控制流量**，切勿填入 HTTP/BT/网盘等大流量端口以免饿死默认队列；开启前已绑定 PPE 的长连接保持原队列直到老化重建。
 
 ```bash
-# 启用示例（假设实测签约上行为 50 Mbit/s）
+# 启用示例（以稳态上行 ~55 Mbps 设 48 Mbit/s 为例）
 uci set airoha_hwqos.main.enabled=1
 uci set airoha_hwqos.main.upload_mbit=48
+# 可选：为游戏/语音等中低速率交互端口单独分配 WRR 队列 3
+# uci set airoha_hwqos.main.prio3_dport='27015-27050'
 uci commit airoha_hwqos
 /usr/libexec/airoha-hwqos.sh start
 /usr/libexec/airoha-hwqos.sh status

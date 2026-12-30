@@ -1,0 +1,231 @@
+From: PonWrt Maintainers <dev@ponwrt.local>
+Subject: [PATCH] net: airoha: fix XFI MAC pause control and default external GDM flow control off
+
+pcs-airoha previously enabled both AIROHA_PCS_XFI_TX_FC_EN and
+AIROHA_PCS_XFI_RX_FC_EN inside airoha_pcs_config() whenever
+permit_pause_to_mac was true, while airoha_eth lacked ethtool
+get/set_pauseparam callbacks and ignored tx_pause/rx_pause in
+airoha_mac_link_up().
+
+On AN7581 GDM4 (e.g. external GPY211C 2.5G PHY negotiating 1Gbps SGMII),
+enabling XFI MAC RX flow control by default allows a continuous 802.3x
+PAUSE storm (~30 Hz quanta=0xffff frames) to hold XFI MAC TX paused
+indefinitely, jamming PSE Port 9 (GDM4) output queues and blackholing all
+IPv4/IPv6 traffic to the attached host while RX stays alive.
+
+Fix the flow control path end-to-end:
+1. Keep AIROHA_PCS_XFI_{TX,RX}_FC_EN cleared in airoha_pcs_config() and
+   airoha_pcs_link_down(), and export airoha_pcs_config_flow_control()
+   so XFI MAC flow control is programmed exclusively from mac_link_up()
+   using the resolved tx_pause/rx_pause state.
+2. Cache the parsed phylink_pcs handles in airoha_gdm_dev and apply
+   tx_pause/rx_pause in airoha_mac_link_up().
+3. Wire phylink_ethtool_{get,set}_pauseparam in airoha_ethtool_ops so
+   standard `ethtool -a/-A` works on all phylink-managed GDM ports.
+4. Default external PCS-backed GDM ports (non-GDM1) to flow control off
+   on first open (before phylink_start(), avoiding any link flap) while
+   preserving user overrides via `ethtool -A` across link bounces.
+
+---
+--- a/include/linux/pcs/pcs-airoha.h
++++ b/include/linux/pcs/pcs-airoha.h
+@@ -84,4 +84,13 @@ int airoha_pcs_pon_stop_rx(struct phylin
+ int airoha_pcs_pon_get_rx_status(struct phylink_pcs *pcs,
+ 				 struct airoha_pcs_pon_rx_status *status);
+ 
++/**
++ * airoha_pcs_config_flow_control() - program XFI MAC pause enable bits
++ * @pcs: Airoha PCS returned by fwnode_pcs_get()
++ * @tx_pause: enable PAUSE frame transmission
++ * @rx_pause: honor received PAUSE frames
++ */
++void airoha_pcs_config_flow_control(struct phylink_pcs *pcs,
++				    bool tx_pause, bool rx_pause);
++
+ #endif /* __LINUX_PCS_AIROHA_H */
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -976,12 +976,14 @@ static int airoha_pcs_config(struct phyl
+ 				AIROHA_PCS_HSGMII_AN_SGMII_RESET_PHY);
+ 	}
+ 
+-	/* Configure Flow Control on XFI */
+-	regmap_update_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
+-			   AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN,
+-			   permit_pause_to_mac ?
+-				AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN :
+-				0);
++	/*
++	 * Keep XFI MAC flow control disabled until mac_link_up() applies the
++	 * resolved tx_pause/rx_pause policy. Relying on permit_pause_to_mac
++	 * unconditionally enables RX pause handling even when flow control is
++	 * disabled or not negotiated, allowing pause storms to wedge TX/PSE.
++	 */
++	regmap_clear_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
++			  AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN);
+ 
+ 	port->recovery.configured = data->hsgmii_rx_recovery &&
+ 		interface == PHY_INTERFACE_MODE_2500BASEX &&
+@@ -1198,6 +1200,9 @@ static void airoha_pcs_link_down(struct
+ 			AIROHA_PCS_XFI_RXMBI_STOP |
+ 			AIROHA_PCS_XFI_TXMPI_STOP |
+ 			AIROHA_PCS_XFI_TXMBI_STOP);
++
++	regmap_clear_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
++			  AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN);
+ }
+ 
+ static void airoha_pcs_pre_config(struct phylink_pcs *pcs,
+@@ -1320,7 +1325,34 @@ static const struct phylink_pcs_ops airo
+ 	.pcs_an_restart = airoha_pcs_an_restart,
+ 	.pcs_link_up = airoha_pcs_link_up,
+ 	.pcs_link_down = airoha_pcs_link_down,
+ };
+ 
++void airoha_pcs_config_flow_control(struct phylink_pcs *pcs,
++				    bool tx_pause, bool rx_pause)
++{
++	struct airoha_pcs_port *port;
++	struct airoha_pcs_maps *maps;
++	u32 val = 0;
++
++	if (!pcs || pcs->ops != &airoha_pcs_ops)
++		return;
++
++	port = to_airoha_pcs_port(pcs);
++	guard(mutex)(&port->lock);
++	if (!port->recovery.enabled || port->config_error)
++		return;
++
++	maps = &port->priv->maps[port->index];
++	if (tx_pause)
++		val |= AIROHA_PCS_XFI_TX_FC_EN;
++	if (rx_pause)
++		val |= AIROHA_PCS_XFI_RX_FC_EN;
++
++	regmap_update_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
++			   AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN,
++			   val);
++}
++EXPORT_SYMBOL_GPL(airoha_pcs_config_flow_control);
++
+ static int airoha_pcs_init_named_regmap(struct platform_device *pdev,
+ 					const char *name, struct regmap **regmap)
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -664,6 +664,9 @@ struct airoha_gdm_dev {
+ 
+ 	struct phylink *phylink;
+ 	struct phylink_config phylink_config;
++	struct phylink_pcs *pcs[2];
++	u8 num_pcs;
++	bool pause_initialized;
+ };
+ 
+ struct airoha_gdm_port {
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -8,6 +8,7 @@
+ #include <linux/of_net.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/pcs/pcs.h>
++#include <linux/pcs/pcs-airoha.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/tcp.h>
+@@ -2388,6 +2389,17 @@ static int airoha_dev_open(struct net_de
+ 			return err;
+ 		}
+ 
++		if (!dev->pause_initialized && port->id != AIROHA_GDM1_IDX) {
++			struct ethtool_pauseparam pause = {
++				.autoneg = 0,
++				.rx_pause = 0,
++				.tx_pause = 0,
++			};
++
++			phylink_ethtool_set_pauseparam(dev->phylink, &pause);
++			dev->pause_initialized = true;
++		}
++
+ 		phylink_start(dev->phylink);
+ 	}
+ 
+@@ -3266,8 +3278,32 @@ airoha_ethtool_set_link_ksettings(struct
+ 	if (!dev->phylink)
+ 		return -EOPNOTSUPP;
+ 
+ 	return phylink_ethtool_ksettings_set(dev->phylink, cmd);
+ }
+ 
++static void
++airoha_ethtool_get_pauseparam(struct net_device *netdev,
++			      struct ethtool_pauseparam *pause)
++{
++	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++
++	if (!dev->phylink)
++		return;
++
++	phylink_ethtool_get_pauseparam(dev->phylink, pause);
++}
++
++static int
++airoha_ethtool_set_pauseparam(struct net_device *netdev,
++			      struct ethtool_pauseparam *pause)
++{
++	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++
++	if (!dev->phylink)
++		return -EOPNOTSUPP;
++
++	return phylink_ethtool_set_pauseparam(dev->phylink, pause);
++}
++
+ static int airoha_qdma_set_chan_tx_sched(struct net_device *netdev,
+ 					 int channel, enum tx_sched_mode mode,
+@@ -4355,6 +4389,8 @@ static const struct ethtool_ops airoha_e
+ 	.get_rmon_stats		= airoha_ethtool_get_rmon_stats,
+ 	.get_link_ksettings	= airoha_ethtool_get_link_ksettings,
+ 	.set_link_ksettings	= airoha_ethtool_set_link_ksettings,
++	.get_pauseparam		= airoha_ethtool_get_pauseparam,
++	.set_pauseparam		= airoha_ethtool_set_pauseparam,
+ 	.get_link		= ethtool_op_get_link,
+ };
+ 
+@@ -4420,6 +4456,10 @@ static void airoha_mac_link_up(struct ph
+ 	struct airoha_gdm_port *port = dev->port;
+ 	struct airoha_eth *eth = dev->eth;
+ 	u32 frag_size_tx, frag_size_rx;
++	int i;
++
++	for (i = 0; i < dev->num_pcs; i++)
++		airoha_pcs_config_flow_control(dev->pcs[i], tx_pause, rx_pause);
+ 
+ 	/* TX/RX frag is configured only for GDM4 */
+ 	if (port->id != AIROHA_GDM4_IDX)
+@@ -4485,10 +4525,21 @@ static int airoha_fill_available_pcs(str
+ 				     struct phylink_pcs **available_pcs,
+ 				     unsigned int num_possible_pcs)
+ {
+-	struct device *dev = config->dev;
++	struct airoha_gdm_dev *dev = container_of(config, struct airoha_gdm_dev,
++						  phylink_config);
++	struct device *of_dev = config->dev;
++	int ret, i;
++
++	ret = fwnode_phylink_pcs_parse(dev_fwnode(of_dev), available_pcs,
++				       num_possible_pcs);
++	if (ret > 0) {
++		dev->num_pcs = min_t(unsigned int, ret,
++				     ARRAY_SIZE(dev->pcs));
++		for (i = 0; i < dev->num_pcs; i++)
++			dev->pcs[i] = available_pcs[i];
++	}
+ 
+-	return fwnode_phylink_pcs_parse(dev_fwnode(dev), available_pcs,
+-					num_possible_pcs);
++	return ret;
+ }
+ 
+ static int airoha_setup_phylink(struct net_device *netdev)

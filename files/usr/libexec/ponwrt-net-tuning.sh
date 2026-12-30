@@ -151,7 +151,7 @@ done
 cpu_gov=$(uci -q get cpufreq.cpufreq.governor0 2>/dev/null || true)
 if [ -z "$cpu_gov" ]; then
     for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-        [ -w "$g" ] && echo performance > "$g" 2>/dev/null || true
+        [ -w "$g" ] && echo ondemand > "$g" 2>/dev/null || true
     done
 fi
 for p in $(pgrep airoha-pond 2>/dev/null); do
@@ -171,7 +171,7 @@ if grep -qsw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
         echo +memory > /sys/fs/cgroup/services/tailscale/cgroup.subtree_control 2>/dev/null || true
     fi
 fi
-# 若 tailscaled 正在运行，取消低水位 memory.high 限流抖动，改用 96MiB 硬保险丝（常规占用由 GOMEMLIMIT=24MiB 温和控制）
+# 若 tailscaled 正在运行，取消低水位 memory.high 限流抖动，改用 96MiB 硬保险丝（常规占用由 GOMEMLIMIT=48MiB 温和控制）
 if pgrep -x tailscaled >/dev/null 2>&1; then
     if [ -d /sys/fs/cgroup/services/tailscale ]; then
         echo max > /sys/fs/cgroup/services/tailscale/memory.high 2>/dev/null || true

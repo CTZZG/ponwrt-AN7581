@@ -60,6 +60,13 @@ if [ -f /etc/init.d/maofan-collector ]; then
     chmod 0755 /etc/init.d/maofan-collector 2>/dev/null || true
     /etc/init.d/maofan-collector enable 2>/dev/null || true
 fi
+if [ -f /etc/config/maofan ]; then
+    mf_int="$(uci -q get maofan.main.interval)"
+    if [ -z "$mf_int" ] || [ "$mf_int" = "3" ]; then
+        uci -q set maofan.main.interval='10'
+        uci -q commit maofan
+    fi
+fi
 chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
 
 # 4. Ensure executable bits on unified tuning & fw4 hotplug guards, clean legacy conflicting scripts
@@ -76,7 +83,9 @@ chmod +x /usr/libexec/mt7916-cpu-affinity.sh /etc/hotplug.d/net/99-mt7916-cpu-af
     /etc/hotplug.d/net/50-fw4-bridge-reload /etc/hotplug.d/net/55-fw4-pppoe-reload \
     /etc/hotplug.d/iface/55-fw4-offload-check /usr/libexec/fw4-offload-check.sh \
     /usr/libexec/ponwrt-net-tuning.sh /etc/hotplug.d/net/98-ponwrt-net \
-    /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null || true
+    /etc/hotplug.d/iface/98-ponwrt-tuning /etc/hotplug.d/iface/96-airoha-hwqos \
+    /usr/libexec/airoha-hwqos.sh /etc/init.d/airoha-hwqos 2>/dev/null || true
+[ -x /etc/init.d/airoha-hwqos ] && /etc/init.d/airoha-hwqos enable 2>/dev/null || true
 
 # 5. ZRAM lzo-rle + CLI tuning
 uci -q set system.@system[0].zram_comp_algo='lzo-rle'
@@ -90,7 +99,7 @@ echo "log-facility=/dev/null" >> /etc/dnsmasq.conf
 
 # 6. Sysupgrade preservation list & FiberHome PON backup/restore
 SYSUPGRADE_CONF="/etc/sysupgrade.conf"
-for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" \
+for path in "/etc/config/pon" "/etc/config/airoha_hwqos" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" \
     "/usr/sbin/backup-fiberhome-pon.sh" "/usr/sbin/restore-fiberhome-pon.sh" \
     "/etc/sysctl.d/99-local-ndp.conf" "/etc/config/smartdns" "/etc/smartdns/"; do
     if ! grep -q "^${path}$" "$SYSUPGRADE_CONF" 2>/dev/null; then
